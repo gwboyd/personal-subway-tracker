@@ -1,108 +1,44 @@
-import { Switch } from "@/components/ui/switch"
-import { shouldUseBlackText } from "@/lib/line-info"
+"use client"
 
-interface LineToggleProps {
-  line: string
-  color: string
-  enabled: boolean
-  onToggle: () => void
+import * as Popover from "@radix-ui/react-popover"
+import { Check, ChevronDown, SlidersHorizontal } from "lucide-react"
+import { RouteBullet } from "./route-bullet"
+
+type FilterProps = {
+  lines: string[]
+  hidden: string[]
+  onChange: (lines: string[]) => void
 }
 
-// Map numeric line codes to their actual subway line designations
-const lineCodeMap: Record<string, string> = {
-  // Single digit lines
-  "1": "1",
-  "2": "2",
-  "3": "3",
-  "4": "4",
-  "5": "5",
-  "6": "6",
-  "7": "7",
-  // Letter lines
-  "A": "A",
-  "B": "B",
-  "C": "C",
-  "D": "D",
-  "E": "E",
-  "F": "F",
-  "G": "G",
-  "J": "J",
-  "L": "L",
-  "M": "M",
-  "N": "N",
-  "Q": "Q",
-  "R": "R",
-  "S": "S",
-  "W": "W",
-  "Z": "Z",
-  // Numeric codes
-  "101": "1",
-  "137": "3",
-  "165": "6",
-  "228": "2",
-  "251": "5",
-  "401": "4",
-  "726": "7",
-  "901": "9",
-  "902": "GS", // Grand Central Shuttle
-  "SI": "SI", // Staten Island Railway
-}
-
-export default function LineToggle({ line, color, enabled, onToggle }: LineToggleProps) {
-  const bgColor = getBackgroundColor(color)
-  // Determine text colour based on the route, not the raw colour string
-  const textColor = shouldUseBlackText(line) ? 'text-black' : 'text-white'
-  
-  // Get the display line name from the map, or use the original if not found
-  const displayLine = lineCodeMap[line] || line
-
-  // Use inline style for hex colors
-  const style = color.startsWith('#') && enabled ? { backgroundColor: color } : {}
-
+export default function LineFilter({ lines, hidden, onChange }: FilterProps) {
+  const visible = lines.filter(line => !hidden.includes(line))
+  const all = visible.length === lines.length
   return (
-    <div className="flex items-center space-x-2">
-      <div
-        className={`w-8 h-8 rounded-full flex items-center justify-center font-bold ${
-          enabled ? bgColor : "bg-gray-200"
-        } ${enabled ? textColor : "text-gray-500"}`}
-        style={style}
-      >
-        {displayLine}
-      </div>
-      <Switch checked={enabled} onCheckedChange={onToggle} />
-    </div>
+    <Popover.Root>
+      <Popover.Trigger asChild>
+        <button type="button" className="filter-button" data-filtered={!all}>
+          <SlidersHorizontal size={16} aria-hidden="true" />
+          {all ? "All lines" : visible.length ? `${visible.join(", ")} only` : "No lines"}
+          <ChevronDown size={15} aria-hidden="true" />
+        </button>
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Content className="filter-popover" aria-label="Filter lines" align="end" sideOffset={5} collisionPadding={14}>
+          <button type="button" onClick={() => onChange([])} aria-pressed={all}>
+            All lines {all && <Check size={18} />}
+          </button>
+          {lines.map(line => {
+            const enabled = !hidden.includes(line)
+            return (
+              <button type="button" key={line} aria-pressed={enabled}
+                onClick={() => onChange(enabled ? [...hidden, line] : hidden.filter(id => id !== line))}>
+                <RouteBullet line={line} decorative /> Line {line}
+                {enabled && <Check size={18} />}
+              </button>
+            )
+          })}
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
   )
 }
-
-function getBackgroundColor(color: string): string {
-  // Handle custom hex colors using style attribute instead of className
-  if (color.startsWith('#')) {
-    // Return empty string as we'll use inline style instead
-    return ''
-  }
-  
-  switch (color) {
-    case "blue":
-      return "bg-blue-600"
-    case "red":
-      return "bg-red-600"
-    case "orange":
-    case "#ff5d0d":
-      return "bg-orange-500"
-    case "yellow":
-    case "#f9c506":
-      return ""  // Use inline style for consistent yellow
-    case "green":
-      return "bg-green-600"
-    case "purple":
-      return "bg-purple-600"
-    case "brown":
-      return "bg-amber-800"
-    case "gray":
-      return "bg-gray-600"
-    default:
-      return "bg-gray-600"
-  }
-}
-
-// getTextColor logic has been replaced by shouldUseBlackText in lib/line-info

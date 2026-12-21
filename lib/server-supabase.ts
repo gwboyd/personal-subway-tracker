@@ -59,3 +59,14 @@ export async function createAuthenticatedServerSupabaseClient() {
     },
   }).schema(SUPABASE_SCHEMA as never)
 }
+
+// Both the editor and the save operation must distinguish an empty account
+// from a failed read. Never use a failed read as the basis for replacement.
+export async function readStationIds(
+  client: Awaited<ReturnType<typeof createAuthenticatedServerSupabaseClient>>,
+  userId: string,
+): Promise<string[] | null> {
+  const { data, error } = await client.from("user_stations").select("station_id").eq("user_id", userId)
+  if (error || !Array.isArray(data) || !data.every(row => typeof row?.station_id === "string")) return null
+  return [...new Set<string>(data.map(row => row.station_id))]
+}

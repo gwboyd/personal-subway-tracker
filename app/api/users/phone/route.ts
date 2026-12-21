@@ -2,10 +2,9 @@ import { NextResponse } from "next/server"
 import { createPublicServerSupabaseClient } from "@/lib/server-supabase"
 import { createSubwaySessionPayload, createSubwaySessionToken } from "@/lib/subway-session"
 
-const supabase = createPublicServerSupabaseClient()
-
 export async function POST(request: Request) {
   try {
+    const supabase = createPublicServerSupabaseClient()
     const { phoneNumber } = await request.json()
 
     if (!phoneNumber) {

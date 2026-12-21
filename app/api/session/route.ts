@@ -1,23 +1,29 @@
-import { NextResponse } from "next/server"
-import { createAuthenticatedServerSupabaseClient, getAuthenticatedSubwaySession } from "@/lib/server-supabase"
+import { type NextRequest, NextResponse } from "next/server"
+import { createAuthenticatedServerSupabaseClient, getAuthenticatedSubwaySession, readStationIds } from "@/lib/server-supabase"
 
-export async function GET() {
+export async function GET(request: NextRequest) {
+  const includeStations = request.nextUrl.searchParams.get("include") === "stations"
   try {
     const session = await getAuthenticatedSubwaySession()
 
     if (!session) {
-      return NextResponse.json({ user: null }, { status: 401 })
+      return NextResponse.json({ user: null }, { status: includeStations ? 200 : 401 })
     }
 
     const supabase = await createAuthenticatedServerSupabaseClient()
-    const { data, error } = await supabase.from("users").select("*").eq("id", session.userId).single()
+    // Resolve the board's startup data together under the same signed session.
+    const [{ data, error }, stations] = await Promise.all([
+      supabase.from("users").select("*").eq("id", session.userId).single(),
+      includeStations ? readStationIds(supabase, session.userId) : undefined,
+    ])
 
     if (error) {
-      return NextResponse.json({ user: null }, { status: 401 })
+      // An unreachable profile store is different from a signed-out rider.
+      return NextResponse.json({ user: null }, { status: error.code === "PGRST116" ? (includeStations ? 200 : 401) : 503 })
     }
 
-    return NextResponse.json({ user: data })
-  } catch (error) {
+    return NextResponse.json({ user: data, stations }, { headers: { "Cache-Control": "private, no-store" } })
+  } catch {
     return NextResponse.json({ user: null }, { status: 500 })
   }
 }
