@@ -2,10 +2,9 @@ import { NextResponse } from "next/server"
 import { createPublicServerSupabaseClient } from "@/lib/server-supabase"
 import { createSubwaySessionPayload, createSubwaySessionToken } from "@/lib/subway-session"
 
-const supabase = createPublicServerSupabaseClient()
-
 export async function POST(request: Request) {
   try {
+    const supabase = createPublicServerSupabaseClient()
     const { phone_number, first_name, last_name } = await request.json()
 
     // Validate input
@@ -14,9 +13,12 @@ export async function POST(request: Request) {
     }
 
     // Check if user already exists
-    const { data: existingUsers } = await supabase.rpc("find_user_by_phone", {
+    const { data: existingUsers, error: lookupError } = await supabase.rpc("find_user_by_phone", {
       input_phone: phone_number,
     })
+    if (lookupError) {
+      return NextResponse.json({ error: "Could not check for an existing account" }, { status: 503 })
+    }
     const existingUser = Array.isArray(existingUsers) ? existingUsers[0] ?? null : existingUsers
 
     if (existingUser) {

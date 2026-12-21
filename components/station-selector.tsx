@@ -1,746 +1,242 @@
 "use client"
 
-import { useState, useEffect, memo, useRef, useCallback } from "react"
-import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs"
-import SubwayLines from "@/components/subway-lines"
-import LineToggle from "@/components/line-toggle"
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
-import { Button } from "@/components/ui/button"
-import { getStationName } from "@/lib/station-utils"
-import { getLineColor, shouldUseBlackText } from "@/lib/line-info"
-import { getDirectionLabelsForLines } from "@/lib/direction-labels"
-import { Alert, AlertDescription } from "@/components/ui/alert"
-import { AlertTriangle } from "lucide-react"
-import stationData from "@/lib/station-data.json"
-import { Input } from "@/components/ui/input"
-import { ScrollArea } from "@/components/ui/scroll-area"
-import { getTempStationsFromLocalStorage, saveTempStationsToLocalStorage, clearTempStationsFromLocalStorage } from "@/lib/temp-stations"
+import { useEffect, useRef, useState } from "react"
+import * as Dialog from "@radix-ui/react-dialog"
+import * as Popover from "@radix-ui/react-popover"
+import Link from "next/link"
+import { useRouter } from "next/navigation"
+import { accountIssue, type Account } from "@/hooks/use-account"
+import { BookmarkCheck, Check, ChevronDown, Pin, Search, Settings } from "lucide-react"
+import {
+  boardingDirection, connectionsAt, defaultStation, displayName,
+  stationsForIds, type Direction, type Station,
+} from "@/lib/station-utils"
+import { getTempStationsFromLocalStorage, saveTempStationsToLocalStorage } from "@/lib/temp-stations"
+import AppHeader from "./app-header"
+import LoginFlow from "./auth/login-flow"
+import { RouteBullet, Routes } from "./route-bullet"
+import Panel from "./panel"
+import StationDirectory from "./station-directory"
+import StationArt from "./station-art"
+import SubwayLines from "./subway-lines"
 
-// Search box that does not re-render the main selector on typing
-const StationSearch = memo(function StationSearch({ onSelect }: { onSelect: (id: string, name: string) => void }) {
-  const [searchTerm, setSearchTerm] = useState<string>("")
-  const [searchResults, setSearchResults] = useState<SearchResult[]>([])
-  const [isResultsVisible, setIsResultsVisible] = useState(false)
-  const searchRef = useRef<HTMLDivElement>(null)
+function Platforms({ station, onSelect }: { station: Station; onSelect: (station: Station) => void }) {
+  const otherPlatforms = connectionsAt(station)
+  if (!otherPlatforms.length) return <Routes lines={station.lines} />
+  return (
+    <Popover.Root>
+      <Popover.Trigger asChild>
+        <button className="platform-button" type="button">
+          <span className="sr-only">Change platform, lines {station.lines.join(", ")}</span>
+          <span aria-hidden="true"><Routes lines={station.lines} /></span>
+          <ChevronDown size={17} aria-hidden="true" />
+        </button>
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Content className="platform-menu" aria-label="Platforms" align="start" sideOffset={7} collisionPadding={14}>
+          <h3>Platforms at this station</h3>
+          {[station, ...otherPlatforms].map(item => (
+            <Popover.Close asChild key={item.id}>
+              <button type="button" className="station-option" aria-current={item === station ? "location" : undefined}
+                onClick={() => onSelect(item)}>
+                <span className="station-label">{displayName(item.name)}<small>{item.corridor}</small></span>
+                <Routes lines={item.lines} />
+                {item === station && <Check size={16} aria-hidden="true" />}
+              </button>
+            </Popover.Close>
+          ))}
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
+  )
+}
 
+function StationShortcuts({ stations, onSelect }: { stations: Station[]; onSelect: (station: Station) => void }) {
+  const nav = useRef<HTMLElement>(null)
   useEffect(() => {
-    // Handle clicks outside of search component
-    function handleClickOutside(event: MouseEvent) {
-      if (searchRef.current && !searchRef.current.contains(event.target as Node)) {
-        setIsResultsVisible(false)
-      }
+    const row = nav.current
+    if (!row) return
+    function updateEdges() {
+      if (!row) return
+      row.toggleAttribute("data-left", row.scrollLeft > 1)
+      row.toggleAttribute("data-right", row.scrollWidth - row.clientWidth - row.scrollLeft > 1)
     }
-
-    document.addEventListener('mousedown', handleClickOutside)
+    const observer = new ResizeObserver(updateEdges)
+    observer.observe(row)
+    row.addEventListener("scroll", updateEdges)
     return () => {
-      document.removeEventListener('mousedown', handleClickOutside)
+      observer.disconnect()
+      row.removeEventListener("scroll", updateEdges)
     }
-  }, [])
-
-  const handleSearch = useCallback((term: string) => {
-    if (!term.trim()) {
-      setSearchResults([])
-      return
-    }
-
-    const searchTermLower = term.toLowerCase()
-    const results = stationData.data
-      .filter(station => {
-        const name = String(station[13] || '').toLowerCase()
-        const lineStr = String(station[16] || '')
-        const lines = lineStr ? lineStr.split(" ") : []
-        return name.includes(searchTermLower) || lines.some(line => line.toLowerCase().includes(searchTermLower))
-      })
-      .slice(0, 20)
-      .map(station => ({
-        id: String(station[8] || ''),
-        name: String(station[13] || ''),
-        lines: String(station[16] || '').split(" ").filter(Boolean)
-      }))
-
-    setSearchResults(results)
-  }, [])
-
-  useEffect(() => {
-    handleSearch(searchTerm)
-    setIsResultsVisible(!!searchTerm)
-  }, [searchTerm, handleSearch])
-
-  const handleSelect = (id: string, name: string) => {
-    onSelect(id, name)
-    setSearchTerm("")
-    setIsResultsVisible(false)
-  }
+  }, [stations])
 
   return (
-    <div className="relative z-50" ref={searchRef}>
-      <Input
-        type="search"
-        inputMode="search"
-        placeholder="Search stations..."
-        value={searchTerm}
-        onChange={(e) => setSearchTerm(e.target.value)}
-        className="mb-2"
-      />
-      {isResultsVisible && searchResults.length > 0 && (
-        <div className="absolute z-50 w-full bg-white border border-gray-200 rounded-md shadow-lg mt-1">
-          <div className="max-h-[300px] overflow-y-auto">
-            {searchResults.map((s) => (
-              <div
-                key={s.id}
-                className="px-3 py-3 hover:bg-gray-100 cursor-pointer flex justify-between items-center"
-                onClick={() => { handleSelect(s.id, s.name) }}
-              >
-                <span>{s.name}</span>
-                <div className="flex items-center gap-1 ml-2">
-                  {s.lines.slice(0, 5).map((line: string) => (
-                    <span
-                      key={line}
-                      className="w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold"
-                      style={{
-                        backgroundColor: getLineColor(line),
-                        color: shouldUseBlackText(line) ? 'black' : 'white',
-                      }}
-                    >
-                      {line}
-                    </span>
-                  ))}
-                  {s.lines.length > 5 && (
-                    <span className="text-xs text-gray-600">+{s.lines.length - 5}</span>
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
+    <nav ref={nav} className="station-shortcuts" aria-label="Your stations">
+      {stations.map(item => (
+        <button key={item.id} type="button" onClick={() => onSelect(item)}>
+          <span aria-hidden="true" className="shortcut-lines">
+            {stations.length === 1 ? <Routes lines={item.lines} /> : <RouteBullet line={item.lines[0]} />}
+          </span>
+          <span>{displayName(item.name)}<span className="sr-only">, lines {item.lines.join(", ")}</span></span>
+        </button>
+      ))}
+    </nav>
+  )
+}
+
+type StationSelectorProps = {
+  requested?: Station
+  requestedDirection: Direction
+  account: Account
+  reloadAccount: () => void
+}
+
+export default function StationSelector({ requested, requestedDirection, account, reloadAccount }: StationSelectorProps) {
+  const router = useRouter()
+  const signedIn = account.status === "signed-in"
+  const loadingAccount = account.status === "loading"
+  const accountError = accountIssue(account)
+  const saved = account.stations ?? []
+  const [pinned, setPinned] = useState(getTempStationsFromLocalStorage)
+  const [initialPin] = useState(() => stationsForIds(pinned)[0])
+  const [searchOpen, setSearchOpen] = useState(false)
+  const [pinMessage, setPinMessage] = useState("")
+  const searchInput = useRef<HTMLInputElement>(null)
+  const mobileInput = useRef<HTMLInputElement>(null)
+  const board = useRef<HTMLElement>(null)
+  const selectionMade = useRef(false)
+
+  const station = requested ?? stationsForIds(saved)[0] ?? initialPin ?? defaultStation
+  const direction = boardingDirection(station, requestedDirection)
+  const settings = `/settings?${new URLSearchParams({ station: station.id, direction })}`
+  const isSaved = saved.includes(station.id)
+  const isPinned = pinned.includes(station.id)
+  const shortcuts = stationsForIds([...saved, ...pinned]).filter(item => item !== station)
+
+  useEffect(() => {
+    function shortcut(event: KeyboardEvent) {
+      if (event.key.toLowerCase() !== "k" || !(event.ctrlKey || event.metaKey)) return
+      if (document.querySelector('[role="dialog"]')) return
+      event.preventDefault()
+      if (searchInput.current?.offsetWidth) {
+        searchInput.current.focus()
+        searchInput.current.select()
+      } else setSearchOpen(true)
+    }
+    document.addEventListener("keydown", shortcut)
+    return () => document.removeEventListener("keydown", shortcut)
+  }, [])
+
+  useEffect(() => {
+    if (!pinMessage) return
+    const timer = setTimeout(() => setPinMessage(""), 3000)
+    return () => clearTimeout(timer)
+  }, [pinMessage])
+
+  function togglePin() {
+    const updated = isPinned ? pinned.filter(id => id !== station.id) : [...pinned, station.id]
+    setPinned(updated)
+    const persisted = saveTempStationsToLocalStorage(updated)
+    setPinMessage(!persisted ? "Storage unavailable. This change only applies to this page."
+      : isPinned ? "Station unpinned" : "Station pinned on this device")
+  }
+
+  function selectStation(next: Station) {
+    selectionMade.current = searchOpen
+    setSearchOpen(false)
+    if (station.id !== next.id) {
+      const query = new URLSearchParams({ station: next.id, direction: boardingDirection(next, direction) })
+      window.history.pushState(null, "", `/?${query}`)
+    }
+    window.scrollTo({ top: 0 })
+    requestAnimationFrame(() => board.current?.focus({ preventScroll: true }))
+  }
+
+  function selectDirection(next: Direction) {
+    if (next === direction) return
+    const query = new URLSearchParams({ station: station.id, direction: next })
+    window.history.replaceState(null, "", `/?${query}`)
+  }
+
+  const directory = { saved, pinned, current: station, onSelect: selectStation }
+  const navigation = (
+    <div className="mobile-directory" data-shortcuts={shortcuts.length > 0}>
+      <Dialog.Root open={searchOpen} onOpenChange={setSearchOpen}>
+        <Dialog.Trigger asChild>
+          <button type="button" className="search-field" aria-label="Search stations or lines">
+            <Search size={19} aria-hidden="true" /><span>Search stations or lines</span>
+          </button>
+        </Dialog.Trigger>
+        <Panel title="Stations" description="Choose a station to view arrivals." className="directory-panel"
+          onOpenAutoFocus={event => { event.preventDefault(); mobileInput.current?.focus() }}
+          onCloseAutoFocus={event => {
+            if (!selectionMade.current) return
+            event.preventDefault()
+            selectionMade.current = false
+            board.current?.focus({ preventScroll: true })
+          }}
+          onEscapeKeyDown={event => { if (mobileInput.current?.value) event.preventDefault() }}>
+          <StationDirectory {...directory} inputRef={mobileInput} />
+        </Panel>
+      </Dialog.Root>
+      {shortcuts.length > 0 && <StationShortcuts stations={shortcuts} onSelect={selectStation} />}
     </div>
   )
-})
-
-interface SearchResult {
-  id: string
-  name: string
-  lines: string[]
-}
-
-// Helper function to get line colors
-// getLineColor and shouldUseBlackText are now centralised in lib/line-info.ts
-
-// Function to get lines for a station from station-data.json
-// Uses GTFS Stop ID at index 8 and Daytime Routes at index 16
-const getLinesForStation = (stationId: string): string[] => {
-  try {
-    const stationData = require("@/lib/station-data.json")
-    for (const station of stationData.data) {
-      if (station[8] === stationId) {
-        const routesField = station[16]
-        if (routesField && typeof routesField === 'string') {
-          return routesField.split(" ")
-        }
-      }
-    }
-    return []
-  } catch (error) {
-    console.error("Error getting lines for station:", error)
-    return []
-  }
-}
-
-interface StationSelectorProps {
-  userStations?: string[]
-  isGuestMode?: boolean
-  isLoggedIn?: boolean
-  onExitGuestMode?: () => void
-}
-
-// Define a type for the station object to fix TypeScript errors
-type StationType = {
-  id: string;
-  name: string;
-  stationId: string;
-  lines: string[];
-  lineColors: Record<string, string>;
-  isTemporary?: boolean;
-};
-
-export default function StationSelector({ 
-  userStations = [], 
-  isGuestMode = false,
-  isLoggedIn = false,
-  onExitGuestMode 
-}: StationSelectorProps) {
-  // Convert user stations to station objects
-  const [stations, setStations] = useState<StationType[]>([])
-  const [selectedStation, setSelectedStation] = useState<StationType | null>(null)
-  const [direction, setDirection] = useState<"N" | "S">("N")
-  const [availableLines, setAvailableLines] = useState<string[]>([])
-  const [enabledLines, setEnabledLines] = useState<Record<string, boolean>>({})
-  const [loading, setLoading] = useState(true)
-  const [tempStations, setTempStations] = useState<StationType[]>([])
-  const [extraStations, setExtraStations] = useState<StationType[]>([])
-
-  // Load user stations and temporary stations from localStorage
-  useEffect(() => {
-    const loadUserStations = () => {
-      // Load temporary stations from local storage
-      const tempStationIds = getTempStationsFromLocalStorage()
-      
-      if (isGuestMode) {
-        // W 4th St station ID is "167"
-        const stationId = "A32"
-        const stationName = "W 4 St-Wash Sq"
-        const lines = getLinesForStation(stationId)
-        const lineColors: Record<string, string> = {}
-        lines.forEach((line) => {
-          lineColors[line] = getLineColor(line)
-        })
-
-        const w4thStation: StationType = {
-          id: stationId,
-          name: stationName,
-          stationId: stationId,
-          lines,
-          lineColors,
-        }
-
-        setStations([])
-        setSelectedStation(w4thStation)
-        setExtraStations([w4thStation])
-        
-        // Load temporary stations
-        loadTempStations(tempStationIds)
-        return
-      }
-
-      if (userStations.length === 0) {
-        setStations([])
-        setSelectedStation(null)
-        
-        // Load temporary stations
-        loadTempStations(tempStationIds)
-        return
-      }
-
-      // Convert user station IDs to station objects
-      const userStationObjects = userStations.map((stationId) => {
-        const stationName = getStationName(stationId) || `Station ${stationId}`
-        const lines = getLinesForStation(stationId)
-        const lineColors: Record<string, string> = {}
-        lines.forEach((line) => {
-          lineColors[line] = getLineColor(line)
-        })
-
-        return {
-          id: stationId,
-          name: stationName,
-          stationId: stationId,
-          lines,
-          lineColors,
-        }
-      })
-
-      setStations(userStationObjects)
-      setSelectedStation(userStationObjects[0] || null)
-      
-      // Load temporary stations
-      loadTempStations(tempStationIds)
-    }
-
-    const loadTempStations = (tempStationIds: string[]) => {
-      if (tempStationIds.length === 0) {
-        setTempStations([])
-        return
-      }
-      
-      // Convert temp station IDs to station objects
-      const tempStationObjects = tempStationIds.map((stationId) => {
-        const stationName = getStationName(stationId) || `Station ${stationId}`
-        const lines = getLinesForStation(stationId)
-        const lineColors: Record<string, string> = {}
-        lines.forEach((line) => {
-          lineColors[line] = getLineColor(line)
-        })
-
-        return {
-          id: stationId,
-          name: stationName,
-          stationId: stationId,
-          lines,
-          lineColors,
-          isTemporary: true,
-        }
-      })
-      
-      setTempStations(tempStationObjects)
-    }
-
-    loadUserStations()
-  }, [userStations, isGuestMode])
-
-  // Clear temporary stations when a user logs out
-  useEffect(() => {
-    if (!isGuestMode && !isLoggedIn) {
-      clearTempStationsFromLocalStorage()
-      setTempStations([])
-    }
-  }, [isGuestMode, isLoggedIn])
-
-  // Fetch available lines whenever selected station or direction changes
-  useEffect(() => {
-    const fetchAvailableLines = async () => {
-      if (!selectedStation) return
-
-      setLoading(true)
-      try {
-        // Fetch available lines via our API route (server-side)
-        const query = new URLSearchParams({
-          stationId: selectedStation.stationId,
-          direction,
-          lines: selectedStation.lines.join(','),
-        })
-        const response = await fetch(`/api/subway/available-lines?${query}`)
-        let lines: string[] = []
-        if (response.ok) {
-          const data = await response.json()
-          lines = data.availableLines || []
-        } else {
-          console.error('Failed to fetch available lines:', await response.text())
-        }
-        setAvailableLines(lines)
-
-        // Initialize enabled state for available lines
-        const newEnabledLines: Record<string, boolean> = {}
-        lines.forEach((line) => {
-          newEnabledLines[line] = enabledLines[line] !== undefined ? enabledLines[line] : true
-        })
-        setEnabledLines(newEnabledLines)
-      } catch (error) {
-        console.error("Failed to fetch available lines:", error)
-      } finally {
-        setLoading(false)
-      }
-    }
-
-    if (selectedStation) {
-      fetchAvailableLines()
-    }
-  }, [selectedStation, direction])
-
-  // Determine which labels to use for the N/S buttons based on the lines available at this station
-  const directionLabels = getDirectionLabelsForLines(selectedStation ? selectedStation.lines : [])
-
-  // Check if this is a terminal station and get its direction
-  const stationInfo = (stationData.data as any[]).find(station => station[8] === selectedStation?.stationId)
-  
-  // Check both fields for "Last Stop" since it can appear in either position
-  const isTerminalStation = stationInfo?.[20] === "Last Stop" || stationInfo?.[21] === "Last Stop"
-  
-  // Handle direction based on where "Last Stop" appears:
-  // - If "Last Stop" is at index 20, flip the direction from index 21
-  // - If "Last Stop" is at index 21, use the direction from index 20 as-is
-  const effectiveDirection = isTerminalStation 
-    ? stationInfo?.[20] === "Last Stop"
-      // Last Stop at 20: flip the direction from 21
-      ? (stationInfo?.[21] && directionLabels[stationInfo[21].toLowerCase().startsWith('down') ? 'N' : 'S'] 
-        ? (stationInfo[21].toLowerCase().startsWith('down') ? 'N' : 'S')
-        : 'N')
-      // Last Stop at 21: use direction from 20 as-is
-      : (stationInfo?.[20] && directionLabels[stationInfo[20].toLowerCase().startsWith('down') ? 'S' : 'N'] 
-        ? (stationInfo[20].toLowerCase().startsWith('down') ? 'S' : 'N')
-        : 'N')
-    : direction
-
-  const toggleLine = (line: string) => {
-    setEnabledLines((prev) => ({
-      ...prev,
-      [line]: !prev[line],
-    }))
-  }
-
-  const activeLines = Array.isArray(availableLines) 
-    ? availableLines.filter(line => enabledLines[line])
-    : []
-  const directionText = effectiveDirection === "N" ? directionLabels.N : directionLabels.S
-  
-  // Determine which lines should be running but aren't
-  const missingLines = selectedStation ? 
-    selectedStation.lines.filter(line => !availableLines.includes(line)) : 
-    []
-
-  const handleExtraStationSelect = (stationId: string, stationName: string) => {
-    // Check if we already have this station in our state
-    const existingStation = [...stations, ...extraStations, ...tempStations].find(s => s.id === stationId)
-    
-    if (existingStation) {
-      setSelectedStation(existingStation)
-      return
-    }
-    
-    // Create a new station object for the station
-    const lines = getLinesForStation(stationId)
-    
-    // Create line colors map
-    const lineColors: Record<string, string> = {}
-    lines.forEach((line) => {
-      lineColors[line] = getLineColor(line)
-    })
-    
-    const newStation: StationType = {
-      id: stationId,
-      name: stationName,
-      stationId: stationId,
-      lines,
-      lineColors,
-    }
-    
-    // Add to our extra stations and select it
-    setExtraStations(prev => [...prev, newStation])
-    setSelectedStation(newStation)
-  }
-  
-  // Add or remove a station from temporary pins
-  const toggleTemporaryStation = (station: StationType) => {
-    // If it's already in the temporary stations, remove it
-    if (tempStations.some(s => s.id === station.id)) {
-      const updatedTempStations = tempStations.filter(s => s.id !== station.id)
-      setTempStations(updatedTempStations)
-      
-      // Update the localStorage
-      saveTempStationsToLocalStorage(updatedTempStations.map(s => s.id))
-      
-      // If the current station is the one being removed and it's not in stations or extraStations,
-      // switch to the first available station
-      if (selectedStation?.id === station.id && 
-          !stations.some(s => s.id === station.id) && 
-          !extraStations.some(s => s.id === station.id)) {
-        const nextStation = stations[0] || extraStations[0] || (updatedTempStations.length > 0 ? updatedTempStations[0] : null)
-        setSelectedStation(nextStation)
-      }
-    } else {
-      // Add to temporary stations
-      const tempStation: StationType = {
-        ...station,
-        isTemporary: true
-      }
-      
-      const updatedTempStations = [...tempStations, tempStation]
-      setTempStations(updatedTempStations)
-      
-      // Update the localStorage
-      saveTempStationsToLocalStorage(updatedTempStations.map(s => s.id))
-    }
-  }
-
-  // Controlled tab value: highlight if selected station is one of the saved or temporary stations
-  const tabValue = selectedStation != null 
-    ? (stations.some(s => s.id === selectedStation.id) || tempStations.some(s => s.id === selectedStation.id)) 
-      ? selectedStation.id 
-      : ""
-    : ""
-
-  if (!selectedStation) {
-    return (
-      <div className="text-center py-8">
-        {isGuestMode ? (
-          <div className="space-y-4">
-            <StationSearch onSelect={handleExtraStationSelect} />
-            <p className="text-sm text-gray-500">
-              Guest mode: You can search for any station, but your selections won't be saved.{' '}
-              <button 
-                onClick={onExitGuestMode} 
-                className="text-primary hover:underline font-medium"
-              >
-                Log in
-              </button>
-              {' '}to save your most used stations.
-            </p>
-          </div>
-        ) : (
-          <Alert>
-            <AlertTriangle className="h-4 w-4" />
-            <AlertDescription>
-              No stations selected. Please add stations in settings.
-            </AlertDescription>
-          </Alert>
-        )}
-      </div>
-    )
-  }
 
   return (
-    <div className="space-y-8">
-      <div className="space-y-4 mb-4">
-        <StationSearch onSelect={handleExtraStationSelect} />
-        {isGuestMode && (
-          <p className="text-sm text-gray-500">
-            Guest mode: You can search for any station, but your selections won't be saved.{' '}
-            <button 
-              onClick={onExitGuestMode} 
-              className="text-primary hover:underline font-medium"
-            >
-              Log in
-            </button>
-            {' '}to save your most used stations.
-          </p>
-        )}
-      </div>
-
-      {(!isGuestMode || tempStations.length > 0) && (
-        <div className="relative">
-          <Tabs
-            value={tabValue}
-            onValueChange={(value) => {
-              const station = [...stations, ...tempStations, ...extraStations].find((s) => s.id === value)
-              if (station) setSelectedStation(station)
-            }}
-          >
-            <div className="flex justify-center mb-8">
-              <div className="w-full max-w-3xl">
-                <TabsList className="flex flex-wrap justify-center gap-4 bg-transparent p-0 h-auto">
-                  {/* User favorite stations */}
-                  {stations.map((station) => (
-                    <TabsTrigger 
-                      key={station.id} 
-                      value={station.id}
-                      className="min-w-[150px] max-w-[200px] flex-grow-0 py-3 px-4 
-                                text-sm font-medium transition-all 
-                                data-[state=active]:shadow-md data-[state=active]:scale-105 
-                                data-[state=active]:z-10 data-[state=active]:font-bold
-                                rounded-md border border-gray-200 hover:bg-gray-50"
-                    >
-                      <div className="flex flex-col items-center w-full">
-                        <div className="w-full overflow-hidden">
-                          <span className="block truncate">{station.name}</span>
-                        </div>
-                        {/* Show clickable Temporary indicator */}
-                        {!stations.some(s => s.id === station.id) && (
-                          <button 
-                            onClick={() => toggleTemporaryStation(station)}
-                            className={`inline-flex items-center text-xs px-2 rounded-full h-5 transition-colors ${
-                              tempStations.some(s => s.id === station.id) 
-                                ? "bg-black text-white" 
-                                : "bg-gray-100 text-gray-600 hover:bg-gray-200"
-                            }`}
-                          >
-                            Temporary
-                          </button>
-                        )}
-                        {station.lines && station.lines.length > 0 && (
-                          <div className="flex flex-wrap justify-center gap-1 mt-1">
-                            {station.lines.slice(0, 5).map((line) => (
-                              <span 
-                                key={line} 
-                                className="inline-flex items-center justify-center w-5 h-5 text-xs font-bold rounded-full"
-                                style={{
-                                  backgroundColor: station.lineColors[line] || getLineColor(line),
-                                  color: shouldUseBlackText(line) ? 'black' : 'white'
-                                }}
-                              >
-                                {line}
-                              </span>
-                            ))}
-                            {station.lines.length > 5 && (
-                              <span className="text-xs">+{station.lines.length - 5}</span>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    </TabsTrigger>
-                  ))}
-                  
-                  {/* Temporary stations */}
-                  {tempStations.map((station) => (
-                    <TabsTrigger 
-                      key={station.id} 
-                      value={station.id}
-                      className="min-w-[150px] max-w-[200px] flex-grow-0 py-3 px-4 
-                                text-sm font-medium transition-all 
-                                data-[state=active]:shadow-md data-[state=active]:scale-105 
-                                data-[state=active]:z-10 data-[state=active]:font-bold
-                                rounded-md border border-gray-200 hover:bg-gray-50 border-dashed"
-                      // No onClick handler here - we only want the default tab selection behavior
-                      // Removal is handled by the "Temporary" button in the card header
-                    >
-                      <div className="flex flex-col items-center w-full">
-                        <div className="w-full overflow-hidden">
-                          <span className="block truncate">{station.name}</span>
-                        </div>
-                        {station.lines && station.lines.length > 0 && (
-                          <div className="flex flex-wrap justify-center gap-1 mt-1">
-                            {station.lines.slice(0, 5).map((line) => (
-                              <span 
-                                key={line} 
-                                className="inline-flex items-center justify-center w-5 h-5 text-xs font-bold rounded-full"
-                                style={{
-                                  backgroundColor: station.lineColors[line] || getLineColor(line),
-                                  color: shouldUseBlackText(line) ? 'black' : 'white'
-                                }}
-                              >
-                                {line}
-                              </span>
-                            ))}
-                            {station.lines.length > 5 && (
-                              <span className="text-xs">+{station.lines.length - 5}</span>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    </TabsTrigger>
-                  ))}
-                </TabsList>
+    <>
+      <AppHeader mobileNavigation={navigation}>
+        {loadingAccount ? <span className="skeleton account-placeholder" aria-label="Loading account" role="status" /> : signedIn ? (
+          <Link href={settings} className="button secondary account-button" aria-label="Settings">
+            <Settings aria-hidden="true" size={17} /><span>Settings</span>
+          </Link>
+        ) : !accountError && <LoginFlow onComplete={created => {
+          if (created) router.push(`${settings}&setup=1`)
+          else reloadAccount()
+        }} />}
+      </AppHeader>
+      <main className="page-width tracker-layout">
+        <aside className="desktop-directory" aria-label="Stations">
+          <StationDirectory {...directory} inputRef={searchInput} />
+        </aside>
+        <section className="arrival-board" aria-label="Station arrivals" tabIndex={-1} id="arrivals" ref={board}>
+          <div className="station-sign">
+            <StationArt />
+            <div className="station-identity">
+              <p>
+                <Link href="/" className="mobile-brand" aria-label="NYC Subway home">
+                  <span className="train-symbol" aria-hidden="true" /><span>NYC Subway</span>
+                </Link>
+                {station.borough}
+              </p>
+              <h1 data-long={station.name.length > 23}>{displayName(station.name)}</h1>
+              <div className="station-actions">
+                <Platforms station={station} onSelect={selectStation} />
+                <span className="action-divider" />
+                {loadingAccount ? <span className="skeleton pin-placeholder" /> : isSaved ? (
+                  <Link href={settings} className="sign-action" aria-label="Manage saved stations">
+                    <BookmarkCheck aria-hidden="true" size={17} /> Saved
+                  </Link>
+                ) : (
+                  <button type="button" className="sign-action" onClick={togglePin}
+                    aria-label={isPinned ? "Pinned on this device, unpin station" : "Pin station on this device"} aria-pressed={isPinned}>
+                    <Pin aria-hidden="true" size={16} fill={isPinned ? "currentColor" : "none"} />
+                    {isPinned ? "Pinned" : <span>Pin<span className="pin-word"> station</span></span>}
+                  </button>
+                )}
               </div>
             </div>
-          </Tabs>
-        </div>
-      )}
-
-      <Card className="border-t-4 mt-4" style={{ borderTopColor: selectedStation.lines[0] ? (selectedStation.lineColors[selectedStation.lines[0]] || getLineColor(selectedStation.lines[0])) : 'currentColor' }}>
-        <CardHeader className="pb-3">
-          <CardTitle className="flex flex-col sm:flex-row justify-between items-center gap-2">
-            <span className="text-center sm:text-left flex items-center gap-2">
-              {selectedStation.name}
-              {/* Show clickable Temporary indicator */}
-              {!stations.some(s => s.id === selectedStation.id) && (
-                <button 
-                  onClick={() => toggleTemporaryStation(selectedStation)}
-                  className={`inline-flex items-center text-xs px-2 rounded-full h-5 transition-colors ${
-                    tempStations.some(s => s.id === selectedStation.id) 
-                      ? "bg-black text-white" 
-                      : "bg-gray-100 text-gray-600 hover:bg-gray-200"
-                  }`}
-                >
-                  Temporary
-                </button>
-              )}
-            </span>
-            <div className="flex space-x-2">
-              {!isTerminalStation ? (
-                <>
-                  <Button variant={effectiveDirection === "N" ? "default" : "outline"} size="sm" onClick={() => setDirection("N")}>
-                    {directionLabels.N}
-                  </Button>
-                  <Button variant={effectiveDirection === "S" ? "default" : "outline"} size="sm" onClick={() => setDirection("S")}>
-                    {directionLabels.S}
-                  </Button>
-                </>
-              ) : (
-                <Button variant="default" size="sm" disabled>
-                  {directionLabels[effectiveDirection]}
-                </Button>
-              )}
+          </div>
+          {signedIn && !accountError && saved.length === 0 && (
+            <div className="account-notice">
+              No saved stations yet. <Link className="text-button" href={settings}>Choose stations</Link>
             </div>
-          </CardTitle>
-        </CardHeader>
-        <CardContent>
-          {loading ? (
-            <div className="space-y-4">
-              <div className="flex flex-wrap gap-2 mb-4">
-                {[1, 2, 3, 4, 5].map((i) => (
-                  <div key={i} className="h-8 w-12 bg-muted animate-pulse rounded-full" />
-                ))}
-              </div>
-              <div className="space-y-3">
-                {[1, 2, 3].map((i) => (
-                  <div key={i} className="flex items-center gap-2">
-                    <div className="h-6 w-6 bg-muted animate-pulse rounded-full" />
-                    <div className="h-4 w-full max-w-[250px] bg-muted animate-pulse rounded-md" />
-                  </div>
-                ))}
-              </div>
-            </div>
-          ) : (
-            <>
-              {/* Display alert for missing lines */}
-              {missingLines.length > 0 && (
-                <Alert variant="destructive" className="mb-4 py-2 text-sm flex justify-center items-center">
-                  <div className="flex items-center">
-                    <AlertTriangle className="h-4 w-4 mr-2" />
-                    <AlertDescription className="flex items-center">
-                      Lines not running: {' '}
-                      <span className="flex flex-wrap gap-1 ml-1">
-                        {missingLines.map((line) => (
-                          <span 
-                            key={line} 
-                            className="inline-flex items-center justify-center w-5 h-5 text-xs font-bold rounded-full"
-                            style={{
-                              backgroundColor: selectedStation.lineColors[line] || getLineColor(line),
-                              color: shouldUseBlackText(line) ? 'black' : 'white'
-                            }}
-                          >
-                            {line}
-                          </span>
-                        ))}
-                      </span>
-                    </AlertDescription>
-                  </div>
-                </Alert>
-              )}
-
-              {availableLines.length > 0 ? (
-                <>
-                  <div className="flex flex-wrap gap-2 mb-8">
-                    {availableLines.map((line) => (
-                      <LineToggle
-                        key={line}
-                        line={line}
-                        color={selectedStation.lineColors[line] || getLineColor(line)}
-                        enabled={enabledLines[line]}
-                        onToggle={() => toggleLine(line)}
-                      />
-                    ))}
-                  </div>
-
-                  {activeLines.length > 0 ? (
-                    <SubwayLines
-                      stationId={selectedStation.stationId}
-                      direction={effectiveDirection}
-                      lines={activeLines}
-                      title={`${directionText} Trains - Next Hour`}
-                      onStationSelect={handleExtraStationSelect}
-                    />
-                  ) : (
-                    <div className="text-center py-8 text-gray-500">
-                      <p>No lines selected. Toggle at least one line to see arrivals.</p>
-                    </div>
-                  )}
-                </>
-              ) : (
-                <div className="text-center py-8 text-gray-500">
-                  <div className="flex flex-col items-center gap-4">
-                    <p>No trains scheduled at this station in the next hour.</p>
-                    <Button 
-                      variant="outline" 
-                      size="sm" 
-                      onClick={async () => {
-                        setLoading(true)
-                        try {
-                          const response = await fetch(`/api/subway/available-lines?stationId=${selectedStation.stationId}&direction=${effectiveDirection}&lines=${selectedStation.lines.join(',')}`).then(r => r.json())
-                          const lines = Array.isArray(response) ? response : []
-                          setAvailableLines(lines)
-                          const enabledLinesObj = lines.reduce((acc: Record<string, boolean>, line: string) => {
-                            acc[line] = true
-                            return acc
-                          }, {})
-                          setEnabledLines(enabledLinesObj)
-                        } catch (error) {
-                          console.error('Error fetching available lines:', error)
-                          setAvailableLines([])
-                          setEnabledLines({})
-                        }
-                        setLoading(false)
-                      }}
-                      disabled={loading}
-                    >
-                      {loading ? "Refreshing..." : "Refresh"}
-                    </Button>
-                  </div>
-                </div>
-              )}
-            </>
           )}
-        </CardContent>
-      </Card>
-    </div>
+          <SubwayLines key={station.id} station={station} direction={direction} onSelect={selectStation}
+            onDirection={selectDirection} accountError={accountError} retryAccount={reloadAccount} />
+        </section>
+        <div role="status" className="pin-notice">{pinMessage}</div>
+      </main>
+    </>
   )
 }

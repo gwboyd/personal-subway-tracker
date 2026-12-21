@@ -4,10 +4,10 @@ import { getAvailableLines } from "@/lib/mta";
 export async function GET(request: NextRequest) {
   const searchParams = request.nextUrl.searchParams;
   const stationId = searchParams.get("stationId");
-  const direction = searchParams.get("direction") as "N" | "S";
+  const direction = searchParams.get("direction");
   const possibleLines = searchParams.get("lines")?.split(",") || [];
   try {
-    if (stationId && direction && possibleLines.length > 0) {
+    if (stationId && (direction === "N" || direction === "S") && possibleLines.length > 0) {
       const availableLines = await getAvailableLines(
         stationId,
         direction,

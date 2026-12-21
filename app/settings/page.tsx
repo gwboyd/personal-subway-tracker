@@ -1,104 +1,100 @@
 "use client"
 
-import { useState, useEffect } from "react"
-import { useRouter } from "next/navigation"
-// Removed dynamic map imports as map is no longer used
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
-import { Button } from "@/components/ui/button"
-import StationSelector from "@/components/auth/station-selector"
-import { getCurrentSessionUser, getUserStations, logoutCurrentSession } from "@/lib/supabase"
-import SubwayLoading from "@/components/subway-loading"
+import { Suspense, useEffect, useState } from "react"
+import Link from "next/link"
+import { useRouter, useSearchParams } from "next/navigation"
+import { ArrowLeft, LogOut } from "lucide-react"
+import AppHeader from "@/components/app-header"
+import { formatPhone } from "@/components/auth/login-flow"
+import StationEditor from "@/components/auth/station-selector"
+import { useAccount } from "@/hooks/use-account"
+import { getStation } from "@/lib/station-utils"
+import { logoutCurrentSession } from "@/lib/supabase"
+import { saveTempStationsToLocalStorage } from "@/lib/temp-stations"
+import "./settings.css"
 
+function SettingsLoading() {
+  return (
+    <>
+      <AppHeader />
+      <main className="page-width settings-layout" role="status">
+        <span className="sr-only">Loading settings…</span>
+        <div className="skeleton toolbar-placeholder" />
+        <div className="skeleton settings-placeholder" />
+      </main>
+    </>
+  )
+}
 
-export default function SettingsPage() {
+function Settings() {
   const router = useRouter()
-  const [user, setUser] = useState<any>(null)
-  const [userStations, setUserStations] = useState<string[]>([])
-  const [loading, setLoading] = useState(true)
+  const params = useSearchParams()
+  const { account, reloadAccount } = useAccount()
+  const [loggingOut, setLoggingOut] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState("")
+  const station = getStation(params.get("station"))
+  const direction = params.get("direction") === "S" ? "S" : "N"
+  const returnTo = station ? `/?${new URLSearchParams({ station: station.id, direction })}` : "/"
+  const setup = params.get("setup") === "1" && !account.stations?.length
 
   useEffect(() => {
-    const loadUserData = async () => {
-      const userData = await getCurrentSessionUser()
+    if (account.status === "guest") router.replace("/")
+  }, [account.status, router])
 
-      if (!userData) {
-        // Redirect to home if not logged in
-        router.push("/")
-        return
-      }
-
-      setUser(userData)
-
-      // Load user's saved stations
-      const stations = await getUserStations(userData.id)
-      setUserStations(stations)
-      setLoading(false)
+  async function logout() {
+    setLoggingOut(true)
+    setError("")
+    try {
+      await logoutCurrentSession()
+      saveTempStationsToLocalStorage([])
+      router.replace("/")
+    } catch {
+      setError("Couldn’t sign out. Check your connection and try again.")
+      setLoggingOut(false)
     }
-
-    void loadUserData()
-  }, [router])
-
-  const handleLogout = async () => {
-    await logoutCurrentSession()
-    router.push("/")
   }
 
-  const handleComplete = () => {
-    router.push("/")
-  }
-
-  if (loading) {
-    return <SubwayLoading />
-  }
-
+  if (account.status === "loading" || account.status === "guest") return <SettingsLoading />
 
   return (
-    <div className="container max-w-md py-8">
-      {/* Settings card with integrated back button */}
-      <Card>
-        <CardHeader className="relative pb-2">
-          <Button 
-            variant="ghost" 
-            size="sm" 
-            onClick={() => router.back()} 
-            className="absolute left-4 top-4 p-0 h-8 w-8 rounded-full"
-            aria-label="Back"
-          >
-            <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M19 12H5M12 19l-7-7 7-7"/>
-            </svg>
-          </Button>
-          <div className="text-center">
-            <CardTitle>Settings</CardTitle>
-            <CardDescription>Update your preferences</CardDescription>
+    <>
+      <AppHeader>
+        <Link className="button secondary account-button" href={returnTo}>
+          <ArrowLeft size={17} /> {setup ? "Skip for now" : "Arrivals"}
+        </Link>
+      </AppHeader>
+      <main className="page-width settings-layout">
+        <div className="profile">
+          <h1>{setup ? "Choose stations" : "Settings"}</h1>
+          {account.user && (
+            <>
+              <div>
+                <p>{account.user.first_name} {account.user.last_name}</p>
+                <p className="note">{formatPhone(account.user.phone_number)}</p>
+              </div>
+              <button className="text-button logout" onClick={logout} disabled={loggingOut || saving}>
+                <LogOut size={16} /> {loggingOut ? "Signing out…" : "Sign out"}
+              </button>
+              {error && <p className="form-error" role="alert">{error}</p>}
+            </>
+          )}
+        </div>
+        {account.user && account.stations ? (
+          <StationEditor initialStations={account.stations} setup={setup} userId={account.user.id}
+            onBusy={setSaving} suggested={station} returnTo={returnTo} />
+        ) : (
+          <div className="empty-results" role="alert">
+            <strong>Couldn’t load your {account.user ? "stations" : "account"}</strong>
+            <p>Check your connection before editing your stations.</p>
+            <button className="button secondary" onClick={reloadAccount}>Try again</button>
           </div>
-        </CardHeader>
-        <CardContent className="space-y-6">
-          <div>
-            <h3 className="text-lg font-medium">Your Information</h3>
-            <p className="text-sm text-gray-500">
-              Name: {user?.first_name} {user?.last_name}
-            </p>
-            <p className="text-sm text-gray-500">
-              Phone: {user?.phone_number.replace(/(\d{3})(\d{3})(\d{4})/, "($1) $2-$3")}
-            </p>
-          </div>
-
-          <div className="space-y-4">
-            <h3 className="text-lg font-medium">Your Stations</h3>
-            <StationSelector
-              userId={user?.id}
-              phoneNumber={user?.phone_number}
-              initialStations={userStations}
-              onComplete={handleComplete}
-              isSettings={true}
-            />
-          </div>
-
-          <Button variant="destructive" onClick={handleLogout} className="w-full">
-            Log Out
-          </Button>
-        </CardContent>
-      </Card>
-    </div>
+        )}
+      </main>
+    </>
   )
+}
+
+export default function SettingsPage() {
+  return <Suspense fallback={<SettingsLoading />}><Settings /></Suspense>
 }

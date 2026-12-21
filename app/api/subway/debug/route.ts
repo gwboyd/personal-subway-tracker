@@ -33,15 +33,15 @@ export async function GET() {
         userAgent: "personal-subway-tracker/1.0.0",
       },
     });
-  } catch (error: any) {
+  } catch (error) {
     console.error("DEBUG API error:", error);
 
     return NextResponse.json(
       {
         error: "Failed to fetch subway data",
-        message: error?.message || "Unknown error",
+        message: error instanceof Error ? error.message : "Unknown error",
         stack:
-          process.env.NODE_ENV === "development" ? error?.stack : undefined,
+          process.env.NODE_ENV === "development" && error instanceof Error ? error.stack : undefined,
       },
       { status: 500 }
     );

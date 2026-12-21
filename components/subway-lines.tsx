@@ -1,167 +1,157 @@
-"use client";
+"use client"
 
-import { useState, useEffect } from "react";
-import type { Arrival } from "@/lib/mta";
-import SubwayTrain from "./subway-train";
-import { Button } from "@/components/ui/button";
-import { RefreshCw } from "lucide-react";
+import { useRef, useState } from "react"
+import * as Dialog from "@radix-ui/react-dialog"
+import { ArrowDown, ArrowUp, ChevronRight, RefreshCw, TriangleAlert } from "lucide-react"
+import { useArrivals } from "@/hooks/use-arrivals"
+import { clockTime, minutesUntil } from "@/lib/time"
+import { lineLabel } from "@/lib/line-info"
+import type { Arrival } from "@/lib/mta"
+import { displayName, type Direction, type Station } from "@/lib/station-utils"
+import LineFilter from "./line-toggle"
+import { RouteBullet } from "./route-bullet"
+import SubwayTrain, { Countdown } from "./subway-train"
+import { ArrivalSkeleton } from "./subway-loading"
 
-interface SubwayLinesProps {
-  stationId: string;
-  direction: "N" | "S";
-  lines: string[];
-  title: string;
-  onStationSelect?: (stationId: string, stationName: string) => void;
+const lineList = new Intl.ListFormat("en", { type: "disjunction" })
+
+type BoardProps = {
+  station: Station
+  direction: Direction
+  onDirection: (direction: Direction) => void
+  onSelect: (station: Station) => void
+  accountError?: string
+  retryAccount: () => void
 }
 
-export default function SubwayLines({
-  stationId,
-  direction,
-  lines,
-  title,
-  onStationSelect,
-}: SubwayLinesProps) {
-  const [arrivals, setArrivals] = useState<Arrival[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
+export default function SubwayLines({ station, direction, onDirection, onSelect, accountError, retryAccount }: BoardProps) {
+  const [hidden, setHidden] = useState<string[]>([])
+  const [trip, setTrip] = useState<Arrival | null>(null)
+  const query = new URLSearchParams({ stationId: station.id, direction, lines: station.lines.join(",") })
+  const { board, pending, failed, refresh, now } = useArrivals(query.toString(), !!trip)
+  const trigger = useRef<HTMLButtonElement | null>(null)
+  const refreshButton = useRef<HTMLButtonElement>(null)
+  const arrivals = board?.arrivals.filter(item => minutesUntil(item.time, now) >= 0) ?? []
+  const running = new Set(arrivals.map(item => lineLabel(item.line)))
+  const lines = [...new Set([...station.lines.filter(line => running.has(line)), ...running])]
+  const missing = station.lines.filter(line => !running.has(line))
+  const visible = arrivals.filter(arrival => !hidden.includes(lineLabel(arrival.line)))
+  const hasBothDirections = !Object.values(station.directions).includes("Last Stop")
+  const filters = lines.some(line => hidden.includes(line))
+  const isLoading = pending && !board
+  const status = failed ? "Update failed" : board ? `Updated ${clockTime(board.updatedAt)}` : "Updating…"
 
-  const fetchArrivals = async () => {
-    setLoading(true);
-    try {
-      // Fetch data from API endpoint instead of directly calling getSubwayArrivals
-      const response = await fetch(
-        `/api/subway?stationId=${stationId}&direction=${direction}&lines=${lines.join(
-          ","
-        )}`
-      );
-      if (!response.ok) {
-        throw new Error("Failed to fetch arrivals");
-      }
-      const data = await response.json();
-      // Extract arrivals from the response and sort them
-      const arrivalsData = data.arrivals || [];
+  function showTrip(arrival: Arrival, button: HTMLButtonElement) {
+    trigger.current = button
+    setTrip(arrival)
+  }
 
-      // Convert time strings back to Date objects
-      const processedArrivals = arrivalsData.map((arrival: any) => ({
-        ...arrival,
-        time: new Date(arrival.time),
-      }));
+  function returnFocus() {
+    const target = trigger.current?.isConnected ? trigger.current : refreshButton.current
+    target?.focus({ preventScroll: true })
+  }
 
-      const sortedArrivals = processedArrivals.sort(
-        (a: Arrival, b: Arrival) => a.minutesAway - b.minutesAway
-      );
-      setArrivals(sortedArrivals);
-    } catch (error) {
-      console.error("Error fetching subway arrivals:", error);
-      setArrivals([]);
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
-  };
-
-  useEffect(() => {
-    if (stationId && direction && lines.length > 0) {
-      fetchArrivals();
-    } else {
-      setArrivals([]);
-      setLoading(false);
-    }
-  }, [stationId, direction, lines]);
-
-  const handleRefresh = () => {
-    if (!refreshing && stationId && direction && lines.length > 0) {
-      setRefreshing(true);
-      fetchArrivals();
-    }
-  };
-
-  // Show loading state
-  if (loading && !refreshing) {
-    return (
-      <div className="space-y-4">
-        <h3 className="text-lg font-semibold">{title}</h3>
-        <div className="space-y-3">
-          {[1, 2, 3, 4].map((i) => (
-            <div
-              key={i}
-              className="w-full h-16 rounded-md border bg-background p-4 flex items-center justify-between animate-pulse"
-            >
-              <div className="flex items-center flex-grow min-w-0 mr-3">
-                <div className="flex-shrink-0 w-8 h-8 rounded-full bg-muted mr-3" />
-                <div className="min-w-0 flex-grow">
-                  <div className="h-4 w-16 bg-muted rounded-md mb-2" />
-                  <div className="h-3 w-24 bg-muted rounded-md" />
-                </div>
-              </div>
-              <div className="flex items-center flex-shrink-0">
-                <div className="h-4 w-14 bg-muted rounded-md" />
-              </div>
-            </div>
-          ))}
-        </div>
-      </div>
-    );
+  function retry() {
+    if (accountError) retryAccount()
+    refresh()
   }
 
   return (
-    <div className="space-y-4">
-      <div className="flex justify-between items-center">
-        <h3 className="text-lg font-semibold truncate pr-2">{title}</h3>
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={handleRefresh}
-          disabled={refreshing || loading}
-          className="flex items-center gap-1 shrink-0"
-          aria-label={refreshing ? "Refreshing" : "Refresh"}
-        >
-          <RefreshCw
-            className={`h-4 w-4 ${refreshing ? "animate-spin" : ""}`}
-          />
-          <span className="hidden sm:inline">
-            {refreshing ? "Refreshing..." : "Refresh"}
-          </span>
-        </Button>
-      </div>
-
-      {refreshing ? (
-        <div className="space-y-3">
-          {[1, 2, 3, 4].map((i) => (
-            <div
-              key={i}
-              className="w-full h-16 rounded-md border bg-background p-4 flex items-center justify-between animate-pulse"
-            >
-              <div className="flex items-center flex-grow min-w-0 mr-3">
-                <div className="flex-shrink-0 w-8 h-8 rounded-full bg-muted mr-3" />
-                <div className="min-w-0 flex-grow">
-                  <div className="h-4 w-16 bg-muted rounded-md mb-2" />
-                  <div className="h-3 w-24 bg-muted rounded-md" />
-                </div>
-              </div>
-              <div className="flex items-center flex-shrink-0">
-                <div className="h-4 w-14 bg-muted rounded-md" />
-              </div>
-            </div>
-          ))}
-        </div>
-      ) : arrivals.length > 0 ? (
-        <div className="space-y-3">
-          {arrivals.map((arrival) => (
-            <SubwayTrain
-              key={arrival.id}
-              arrival={arrival}
-              onStationSelect={onStationSelect}
-            />
-          ))}
-        </div>
-      ) : (
-        <div className="text-center py-4">
-          <p className="text-gray-500">
-            No upcoming arrivals found for the selected lines.
-          </p>
+    <>
+      {accountError && board && (
+        <div className="account-notice" role="alert">
+          {accountError}
+          <button type="button" className="text-button" onClick={retryAccount}>Retry</button>
         </div>
       )}
-    </div>
-  );
+      <div className="board-controls">
+        {hasBothDirections ? (
+          <div className="direction-switch" role="group" aria-label="Direction">
+            {(["N", "S"] as const).map(id => {
+              const Icon = id === "N" ? ArrowUp : ArrowDown
+              return (
+                <button key={id} type="button" aria-pressed={direction === id} onClick={() => onDirection(id)}>
+                  <Icon size={18} aria-hidden="true" /> {station.directions[id]}
+                </button>
+              )
+            })}
+          </div>
+        ) : (
+          <div className="terminal-direction">Toward {station.directions[direction]}</div>
+        )}
+        {(board || pending) && (
+          <button type="button" ref={refreshButton} className="refresh-control"
+            aria-disabled={pending} onClick={() => { if (!pending) refresh() }} title="Refresh arrivals">
+            <span className="sr-only">Refresh arrivals. </span>
+            <span className="board-status" data-state={failed ? "failed" : pending ? "pending" : "live"}>{status}</span>
+            <RefreshCw size={17} className={pending ? "animate-spin" : ""} aria-hidden="true" />
+          </button>
+        )}
+        <h2 className="arrivals-heading">Arrivals <span>Next hour</span></h2>
+        <span className="sr-only" role="status">
+          {board && !failed && `${visible.length} trains toward ${station.directions[direction]} at ${station.name}`}
+        </span>
+        {(lines.length > 1 || filters) && <LineFilter lines={lines} hidden={hidden} onChange={setHidden} />}
+      </div>
+
+      <div className="board-results" key={direction}>
+        {board && (failed || board.partial) && (
+          <p className="service-note warning" role="status">
+            <TriangleAlert size={16} aria-hidden="true" />
+            {failed ? `Couldn’t refresh. Showing times from ${clockTime(board.updatedAt)}.` : "Some live feeds are unavailable. Trains may be missing."}
+          </p>
+        )}
+        {board && !failed && !board.partial && arrivals.length > 0 && missing.length > 0 && !filters && (
+          <p className="service-note">No times listed for {lineList.format(missing)} in the next hour.</p>
+        )}
+
+        {isLoading ? <ArrivalSkeleton /> : !board ? (
+          <div className="empty-results board-empty" role="alert">
+            <strong>{accountError ? "Can’t connect right now" : "Live arrivals unavailable"}</strong>
+            <p>{accountError
+              ? "You can still search and pin stations. Reconnect to see train times and saved stations."
+              : "Check your connection and try again."}</p>
+            <button className="button secondary" onClick={retry}>Try again</button>
+          </div>
+        ) : !arrivals.length ? (
+          <div className="empty-results board-empty" role="status">
+            <strong>{board.partial || failed ? "No times available" : "No arrivals in the next hour"}</strong>
+            <p>{hasBothDirections ? "Check the other direction or try another station." : "Try another station or check again later."}</p>
+            <button className="button secondary" onClick={refresh} disabled={pending}>Refresh times</button>
+          </div>
+        ) : !visible.length ? (
+          <div className="empty-results board-empty">
+            <strong>All lines are hidden</strong>
+            <button className="button secondary" onClick={() => setHidden([])}>Show all lines</button>
+          </div>
+        ) : (
+          <ol className="arrivals-list" aria-label="Upcoming trains">
+            {visible.map(arrival => (
+              <li key={arrival.id}>
+                <button type="button" className="arrival-row" aria-haspopup="dialog"
+                  onClick={event => showTrip(arrival, event.currentTarget)}>
+                  <RouteBullet line={arrival.line} />
+                  <span className="arrival-destination">
+                    <span className="sr-only"> train to </span>{displayName(arrival.destination)}
+                    {arrival.delayed && <small className="delay">Delayed</small>}
+                    {arrival.isReroute && <small>Additional service</small>}
+                  </span>
+                  <time dateTime={arrival.time}>{clockTime(arrival.time)}</time>
+                  <Countdown minutes={minutesUntil(arrival.time, now)} />
+                  <ChevronRight className="row-chevron" size={18} aria-hidden="true" />
+                </button>
+              </li>
+            ))}
+          </ol>
+        )}
+        <footer className="board-footer">MTA arrival estimates · New York time</footer>
+      </div>
+      <Dialog.Root open={!!trip} onOpenChange={open => { if (!open) setTrip(null) }}>
+        {trip && (
+          <SubwayTrain arrival={trip} onReturnFocus={returnFocus}
+            onSelect={stop => { setTrip(null); onSelect(stop) }} />
+        )}
+      </Dialog.Root>
+    </>
+  )
 }
